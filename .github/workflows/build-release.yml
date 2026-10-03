@@ -59,7 +59,7 @@ jobs:
       - name: Prepare APK with timestamp name
         id: apk
         run: |
-          TIMESTAMP=$(date +'%Y-%m-%d_%H-%M-%S')
+          TIMESTAMP=$(TZ=Europe/Berlin date +'%Y-%m-%d_%H-%M-%S')
           APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           NEW_NAME="PassPorta-${TIMESTAMP}.apk"
           cp "$APK_SOURCE" "$NEW_NAME"
