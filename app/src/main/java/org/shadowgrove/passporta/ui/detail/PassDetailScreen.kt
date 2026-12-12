@@ -3,7 +3,6 @@ package org.shadowgrove.passporta.ui.detail
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,7 +23,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import org.shadowgrove.passporta.data.importer.CameraCapture
 import androidx.compose.foundation.BorderStroke
@@ -110,9 +108,6 @@ private val ContentHorizontalPadding = 24.dp
 private val MaxBarcodeWidth2D: Dp = 190.dp
 private val MaxBarcodeWidth1D: Dp = 300.dp
 
-/** From this smallest width onward, a device counts as a tablet (Material: medium width). */
-private const val TABLET_MIN_WIDTH_DP = 600
-
 /** Border width of the button to the original document. */
 private val OutlineWidth: Dp = 1.dp
 
@@ -179,30 +174,6 @@ fun PassDetailScreen(
         if (openFullscreen && pass != null && !openedBySetting) {
             openedBySetting = true
             showZoom = true
-        }
-    }
-
-    // In landscape, the code of the regular layout lies below the visible area of a phone. The
-    // full-screen code takes over there, and closes again when rotating back - unless the user
-    // had opened it themselves. Tablets have enough height for the regular layout.
-    val configuration = LocalConfiguration.current
-    val isPhoneLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
-        configuration.smallestScreenWidthDp < TABLET_MIN_WIDTH_DP
-    var handledLandscape by rememberSaveable(passId) { mutableStateOf(false) }
-    var openedByRotation by rememberSaveable(passId) { mutableStateOf(false) }
-    LaunchedEffect(passId, pass != null, isPhoneLandscape) {
-        if (pass == null || isPhoneLandscape == handledLandscape) return@LaunchedEffect
-        handledLandscape = isPhoneLandscape
-        if (isPhoneLandscape) {
-            // Adding a barcode is in progress (e.g. returning from the camera): don't cover it.
-            val addingBarcode = captureTarget != null || viewModel.barcodeSearch.value != null
-            if (!showZoom && !addingBarcode) {
-                showZoom = true
-                openedByRotation = true
-            }
-        } else if (openedByRotation) {
-            showZoom = false
-            openedByRotation = false
         }
     }
 
@@ -288,10 +259,7 @@ fun PassDetailScreen(
         BarcodeZoomDialog(
             pass = pass,
             initialBarcodeIndex = selectedBarcodeIndex,
-            onDismiss = {
-                showZoom = false
-                openedByRotation = false
-            },
+            onDismiss = { showZoom = false },
         )
     }
 

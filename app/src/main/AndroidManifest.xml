@@ -34,9 +34,15 @@
             android:name="autoStoreLocales"
             android:value="true" />
 
+        <!--
+            Fixed to portrait: a pass is held up to a scanner, and the code must not jump when
+            the phone is tilted. Android 16 and later ignore this on tablets and foldables.
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:screenOrientation="portrait"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity"
             android:theme="@style/Theme.PassPorta"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
