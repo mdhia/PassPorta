@@ -18,9 +18,14 @@ class PassAssetStore(private val rootDir: File) {
     /**
      * Saves [bitmap] as PNG for pass [passId].
      *
+     * Every call creates a new file, so an existing logo stays intact until the caller has saved
+     * the new path and deletes the old one. The new name also keeps the image cache, which
+     * identifies files by path only, from showing the previous logo.
+     *
      * @return relative path to the file or `null` if writing failed.
      */
-    fun saveLogo(passId: String, bitmap: Bitmap): String? = savePng(LOGO_DIR, passId, bitmap)
+    fun saveLogo(passId: String, bitmap: Bitmap): String? =
+        savePng(LOGO_DIR, "$passId-${System.currentTimeMillis()}", bitmap)
 
     /** Saves the hero/strip image of a pass. */
     fun saveHeroImage(passId: String, bitmap: Bitmap): String? = savePng(HERO_DIR, passId, bitmap)
@@ -98,6 +103,11 @@ class PassAssetStore(private val rootDir: File) {
         relativePaths.forEach { delete(it) }
     }
 
+    /** Deletes those files of [previous] that the updated pass no longer refers to ([current]). */
+    fun deleteReplaced(previous: List<String?>, current: List<String?>) {
+        (previous - current.toSet()).forEach { delete(it) }
+    }
+
     /** Deletes orphaned files that no longer belong to any [keepRelativePaths] entry. */
     fun deleteOrphans(keepRelativePaths: Set<String>): Int {
         val files = logoDir.listFiles() ?: return 0
@@ -105,8 +115,8 @@ class PassAssetStore(private val rootDir: File) {
         return files.count { it.name !in keep && it.delete() }
     }
 
-    private fun savePng(directory: String, passId: String, bitmap: Bitmap): String? {
-        val relativePath = "$directory/$passId.png"
+    private fun savePng(directory: String, name: String, bitmap: Bitmap): String? {
+        val relativePath = "$directory/$name.png"
         val target = File(rootDir, relativePath)
         return runCatching {
             target.parentFile?.mkdirs()
@@ -117,7 +127,7 @@ class PassAssetStore(private val rootDir: File) {
             }
             relativePath
         }.onFailure { error ->
-            Log.w(TAG, "Image for $passId could not be saved", error)
+            Log.w(TAG, "Image $name could not be saved", error)
             target.delete()
         }.getOrNull()
     }

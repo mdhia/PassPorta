@@ -52,6 +52,7 @@
         -->
         <activity
             android:name=".ImportActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/import_activity_label"

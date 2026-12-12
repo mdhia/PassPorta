@@ -183,6 +183,8 @@ object PassIconLibrary {
     /** [curated] followed by [extra] - see [extra] for how the latter is derived. */
     val all: List<PassIcon> by lazy { curated + extra }
 
+    private val curatedByKey: Map<String, PassIcon> by lazy { curated.associateBy { it.key } }
+
     private val byKey: Map<String, PassIcon> by lazy { all.associateBy { it.key } }
 
     private fun loadExtraIcons(): List<PassIcon> {
@@ -291,7 +293,10 @@ object PassIconLibrary {
         toReadableLabel().lowercase().replace(" ", "_")
 
     /** Resolves a stored key; unknown keys yield `null`. */
-    fun byKey(key: String?): PassIcon? = key?.let { byKey[it] }
+    fun byKey(key: String?): PassIcon? = key?.let {
+        // Curated first: only rarely used symbols justify loading the complete library.
+        curatedByKey[it] ?: byKey[it]
+    }
 
     /**
      * Free-text search over name and keywords.

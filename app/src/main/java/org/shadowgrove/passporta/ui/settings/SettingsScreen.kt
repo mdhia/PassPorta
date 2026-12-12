@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,9 +120,10 @@ fun SettingsScreen(
     var backupPassword by remember { mutableStateOf("") }
     var backupPasswordConfirmation by remember { mutableStateOf("") }
     var backupPasswordError by remember { mutableStateOf<String?>(null) }
-    var importPasswordUri by remember { mutableStateOf<Uri?>(null) }
+    // Saveable: the file picker or a rotation may recreate the activity in between.
+    var importPasswordUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var importPassword by remember { mutableStateOf("") }
-    var showImportPasswordDialog by remember { mutableStateOf(false) }
+    var showImportPasswordDialog by rememberSaveable { mutableStateOf(false) }
 
     val resources = LocalResources.current
     val context = LocalContext.current

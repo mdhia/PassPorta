@@ -142,14 +142,19 @@ fun BarcodeZoomDialog(
 /** One page of the zoom pager: a single maximized barcode plus its caption. */
 @Composable
 private fun ZoomedBarcodePage(pass: PassUi, barcode: BarcodeUi) {
-    BoxWithConstraints(
+    Column(
         modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val aspectRatio = BarcodeRenderer.aspectRatio(barcode.type)
-        val barcodeWidth = minOf(maxWidth, maxHeight * aspectRatio)
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // `weight` measures the caption first and leaves the rest to the code. Otherwise a square
+        // code in landscape would take the full height and push the caption out of view.
+        BoxWithConstraints(
+            modifier = Modifier.weight(1f, fill = false),
+            contentAlignment = Alignment.Center,
+        ) {
+            val aspectRatio = BarcodeRenderer.aspectRatio(barcode.type)
+            val barcodeWidth = minOf(maxWidth, maxHeight * aspectRatio)
             if (barcodeWidth > 0.dp) {
                 BarcodeImage(
                     barcode = barcode,
@@ -157,17 +162,17 @@ private fun ZoomedBarcodePage(pass: PassUi, barcode: BarcodeUi) {
                     accessibilityLabel = stringResource(R.string.detail_barcode, pass.title),
                 )
             }
+        }
 
-            val caption = barcode.altText ?: pass.identifier
-            if (caption != null) {
-                Text(
-                    text = caption,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.Black,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = CaptionSpacing),
-                )
-            }
+        val caption = barcode.altText ?: pass.identifier
+        if (caption != null) {
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.Black,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = CaptionSpacing),
+            )
         }
     }
 }

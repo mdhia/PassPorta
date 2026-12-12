@@ -3,6 +3,7 @@ package org.shadowgrove.passporta.ui.detail
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,7 +20,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import org.shadowgrove.passporta.data.importer.CameraCapture
 import androidx.compose.foundation.BorderStroke
@@ -105,6 +110,9 @@ private val ContentHorizontalPadding = 24.dp
 private val MaxBarcodeWidth2D: Dp = 190.dp
 private val MaxBarcodeWidth1D: Dp = 300.dp
 
+/** From this smallest width onward, a device counts as a tablet (Material: medium width). */
+private const val TABLET_MIN_WIDTH_DP = 600
+
 /** Border width of the button to the original document. */
 private val OutlineWidth: Dp = 1.dp
 
@@ -135,8 +143,9 @@ fun PassDetailScreen(
     }
 
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var showZoom by remember { mutableStateOf(false) }
-    var selectedBarcodeIndex by remember(passId) { mutableStateOf(0) }
+    // Saveable: rotating the device recreates the activity, and the code must not disappear.
+    var showZoom by rememberSaveable(passId) { mutableStateOf(false) }
+    var selectedBarcodeIndex by rememberSaveable(passId) { mutableIntStateOf(0) }
     var showAddBarcodeSheet by remember { mutableStateOf(false) }
     var captionCandidate by remember { mutableStateOf<BarcodeCandidate?>(null) }
     val barcodeSearch by viewModel.barcodeSearch.collectAsStateWithLifecycle()
@@ -163,9 +172,38 @@ fun PassDetailScreen(
     // Setting "open barcode immediately": applies once, as soon as the pass is loaded.
     // Deliberately tied to the pass id and not to `Unit` - otherwise the effect would stay
     // dormant after closing the full screen when the user switches to a different pass.
+    // Remembered as saveable so that a rotation or returning from the editor doesn't reopen it.
     val openFullscreen = state.openBarcodeFullscreen
+    var openedBySetting by rememberSaveable(passId) { mutableStateOf(false) }
     LaunchedEffect(passId, pass != null, openFullscreen) {
-        if (openFullscreen && pass != null) showZoom = true
+        if (openFullscreen && pass != null && !openedBySetting) {
+            openedBySetting = true
+            showZoom = true
+        }
+    }
+
+    // In landscape, the code of the regular layout lies below the visible area of a phone. The
+    // full-screen code takes over there, and closes again when rotating back - unless the user
+    // had opened it themselves. Tablets have enough height for the regular layout.
+    val configuration = LocalConfiguration.current
+    val isPhoneLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        configuration.smallestScreenWidthDp < TABLET_MIN_WIDTH_DP
+    var handledLandscape by rememberSaveable(passId) { mutableStateOf(false) }
+    var openedByRotation by rememberSaveable(passId) { mutableStateOf(false) }
+    LaunchedEffect(passId, pass != null, isPhoneLandscape) {
+        if (pass == null || isPhoneLandscape == handledLandscape) return@LaunchedEffect
+        handledLandscape = isPhoneLandscape
+        if (isPhoneLandscape) {
+            // Adding a barcode is in progress (e.g. returning from the camera): don't cover it.
+            val addingBarcode = captureTarget != null || viewModel.barcodeSearch.value != null
+            if (!showZoom && !addingBarcode) {
+                showZoom = true
+                openedByRotation = true
+            }
+        } else if (openedByRotation) {
+            showZoom = false
+            openedByRotation = false
+        }
     }
 
     Scaffold(
@@ -237,6 +275,7 @@ fun PassDetailScreen(
                     selectedBarcodeIndex = index
                     showZoom = true
                 },
+                onBarcodePageChange = { index -> selectedBarcodeIndex = index },
                 onOpenOriginal = { onOpenOriginal(pass.id) },
                 modifier = Modifier
                     .fillMaxSize()
@@ -249,7 +288,10 @@ fun PassDetailScreen(
         BarcodeZoomDialog(
             pass = pass,
             initialBarcodeIndex = selectedBarcodeIndex,
-            onDismiss = { showZoom = false },
+            onDismiss = {
+                showZoom = false
+                openedByRotation = false
+            },
         )
     }
 
@@ -317,6 +359,7 @@ fun PassDetailScreen(
 private fun PassDetailContent(
     pass: PassUi,
     onBarcodeClick: (Int) -> Unit,
+    onBarcodePageChange: (Int) -> Unit,
     onOpenOriginal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -369,6 +412,7 @@ private fun PassDetailContent(
         BarcodePanel(
             pass = pass,
             onClick = { index -> onBarcodeClick(index) },
+            onPageChange = onBarcodePageChange,
             modifier = Modifier.padding(top = 28.dp),
         )
 
@@ -533,12 +577,19 @@ private fun UpcomingBadge(pass: PassUi, modifier: Modifier = Modifier) {
 private fun BarcodePanel(
     pass: PassUi,
     onClick: (Int) -> Unit,
+    onPageChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val barcodes = pass.barcodes.ifEmpty { listOfNotNull(pass.primaryBarcode) }
     if (barcodes.isEmpty()) return
 
     val pagerState = rememberPagerState(pageCount = { barcodes.size })
+
+    // The full-screen view opened by a rotation should show the code that was just visible.
+    val currentOnPageChange by rememberUpdatedState(onPageChange)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { currentOnPageChange(it) }
+    }
 
     BoxWithConstraints(
         modifier = modifier

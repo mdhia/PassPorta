@@ -8,6 +8,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
 import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import java.nio.charset.Charset
 import org.shadowgrove.passporta.data.local.entity.BarcodeType
 
 /**
@@ -89,7 +90,15 @@ object BarcodeRenderer {
      * data mandatorily requires it.
      */
     private fun resolveCharacterSet(data: String, requested: String?): String? {
-        requested?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        // Issuers often declare ISO-8859-1 although the data goes beyond it. ZXing would then
+        // silently encode "?" for those characters, so the declaration only counts if it fits.
+        // ISO-8859-1 itself is ZXing's default and stays unset to avoid a needless ECI header.
+        val charset = requested?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { name -> runCatching { Charset.forName(name) }.getOrNull() }
+            ?.takeIf { it != Charsets.ISO_8859_1 }
+            ?.takeIf { runCatching { it.newEncoder().canEncode(data) }.getOrDefault(false) }
+        if (charset != null) return charset.name()
+
         // ISO-8859-1 covers exactly the code points up to 0xFF.
         return if (data.all { it.code <= 0xFF }) null else "UTF-8"
     }

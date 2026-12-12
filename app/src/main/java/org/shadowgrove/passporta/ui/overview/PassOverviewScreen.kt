@@ -2,6 +2,7 @@ package org.shadowgrove.passporta.ui.overview
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -87,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.shadowgrove.passporta.R
 import org.shadowgrove.passporta.ui.components.rememberDrawablePainter
@@ -130,8 +132,17 @@ fun PassOverviewScreen(
     viewModel: PassOverviewViewModel = viewModel(factory = PassOverviewViewModel.Factory),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val query by viewModel.query.collectAsStateWithLifecycle()
     var showAddSheet by remember { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
+
+    val searchOpen = showSearch || query.isNotBlank()
+    val closeSearch = {
+        showSearch = false
+        viewModel.clearQuery()
+    }
+    // Without this, the back gesture would leave the app instead of just the search.
+    BackHandler(enabled = searchOpen, onBack = closeSearch)
 
     var logoTaps by remember { mutableIntStateOf(0) }
     var cakeRevealed by remember { mutableStateOf(false) }
@@ -182,9 +193,13 @@ fun PassOverviewScreen(
     // The effect depends only on the pager, not on the pages: if every database change
     // restarted it, `snapshotFlow` would immediately report the current page - overwriting a
     // selection just made in the menu whose animation is still running.
+    //
+    // `drop(1)` skips the position at startup, which is not a swipe: when returning from another
+    // screen, the pages may have shifted (e.g. the first favorite was just added), and the
+    // restored position would then select the wrong folder.
     val currentPages by rememberUpdatedState(pages)
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.collect { page ->
+        snapshotFlow { pagerState.settledPage }.drop(1).collect { page ->
             currentPages.getOrNull(page)?.filter?.let(viewModel::selectFolder)
         }
     }
@@ -192,14 +207,11 @@ fun PassOverviewScreen(
     Scaffold(
         modifier = modifier,
         topBar = {
-            if (state.isSearching || showSearch) {
+            if (searchOpen) {
                 SearchBar(
-                    query = state.query,
+                    query = query,
                     onQueryChange = viewModel::updateQuery,
-                    onClose = {
-                        showSearch = false
-                        viewModel.clearQuery()
-                    },
+                    onClose = closeSearch,
                 )
             } else {
                 // Header and folder bar together form the `topBar` area, so the scaffold keeps

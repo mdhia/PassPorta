@@ -21,6 +21,7 @@ import org.shadowgrove.passporta.data.local.entity.BarcodeType
 import org.shadowgrove.passporta.data.local.entity.PassBarcodeEntity
 import org.shadowgrove.passporta.data.local.entity.PassEntity
 import org.shadowgrove.passporta.data.local.entity.PassFieldEntity
+import org.shadowgrove.passporta.data.local.entity.PassFieldSection
 import org.shadowgrove.passporta.data.local.entity.PassSource
 import org.shadowgrove.passporta.data.repository.PassRepository
 import org.shadowgrove.passporta.data.scanner.PassScanner
@@ -56,6 +57,9 @@ data class EditableField(
     val id: String = UUID.randomUUID().toString(),
     val label: String = "",
     val value: String = "",
+
+    /** Not editable, but has to survive editing - e.g. the back side of an Apple pass. */
+    val section: PassFieldSection = PassFieldSection.DEFAULT,
 )
 
 /**
@@ -159,6 +163,12 @@ class PassEditorViewModel(
 
     /** Values without their own input field; they come from import or scan and are preserved. */
     private var logoPath: String? = null
+
+    /** Logo of the saved pass. Only deleted once a replacement has actually been saved. */
+    private var persistedLogoPath: String? = null
+
+    /** Set as soon as saving starts - prevents a double tap from saving and navigating twice. */
+    private var saveStarted = false
     private var iconKey: String? = null
     private var originalFilePath: String? = null
     private var originalFileName: String? = null
@@ -206,10 +216,13 @@ class PassEditorViewModel(
     private fun loadExisting(id: String) {
         viewModelScope.launch {
             val pass = repository.getPass(id) ?: return@launch
+            // Same order as in the detail view.
             val fields = repository.getFields(id)
+                .sortedWith(compareBy({ it.section.ordinal }, { it.position }))
             val storedBarcodes = repository.getBarcodes(id)
 
             logoPath = pass.logoPath
+            persistedLogoPath = pass.logoPath
             iconKey = pass.iconKey
             originalFilePath = pass.originalFilePath
             originalFileName = pass.originalFileName
@@ -254,7 +267,11 @@ class PassEditorViewModel(
                     logoFile = assetStore.resolve(pass.logoPath),
                     icon = PassIconLibrary.byKey(pass.iconKey),
                     fields = fields.map { field ->
-                        EditableField(label = field.label.orEmpty(), value = field.value)
+                        EditableField(
+                            label = field.label.orEmpty(),
+                            value = field.value,
+                            section = field.section,
+                        )
                     },
                 )
             }
@@ -281,12 +298,16 @@ class PassEditorViewModel(
             // train symbol without any effort. Deliberately across all recognized lines and not
             // just the title: the telling word often sits in the fine print ("Fernverkehr",
             // "Gate").
-            val suggestedIcon = PassIconLibrary.suggestFor(
-                result.title,
-                result.identifier,
-                *result.textLines.toTypedArray(),
-                *result.fields.map { "${it.label} ${it.value}" }.toTypedArray(),
-            )
+            //
+            // In the background: the first access loads the complete icon library.
+            val suggestedIcon = withContext(Dispatchers.Default) {
+                PassIconLibrary.suggestFor(
+                    result.title,
+                    result.identifier,
+                    *result.textLines.toTypedArray(),
+                    *result.fields.map { "${it.label} ${it.value}" }.toTypedArray(),
+                )
+            }
             iconKey = suggestedIcon?.key
 
             state.update { current ->
@@ -412,7 +433,11 @@ class PassEditorViewModel(
 
     // --- Additional fields ---
 
-    fun addField() = state.update { it.copy(fields = it.fields + EditableField()) }
+    /** The new field joins the section of the last one, so it also stays last in the detail view. */
+    fun addField() = state.update {
+        val section = it.fields.lastOrNull()?.section ?: PassFieldSection.DEFAULT
+        it.copy(fields = it.fields + EditableField(section = section))
+    }
 
     fun updateFieldLabel(id: String, label: String) = updateField(id) { it.copy(label = label) }
 
@@ -449,6 +474,7 @@ class PassEditorViewModel(
                 path
             } ?: return@launch
 
+            discardUnsavedLogo()
             logoPath = saved
             iconKey = null
             state.update { it.copy(logoFile = assetStore.resolve(saved), icon = null) }
@@ -457,7 +483,7 @@ class PassEditorViewModel(
 
     /** Adopts a symbol from the icon library and removes an uploaded logo. */
     fun pickIcon(icon: PassIcon) {
-        assetStore.delete(logoPath)
+        discardUnsavedLogo()
         logoPath = null
         iconKey = icon.key
         state.update { it.copy(logoFile = null, icon = icon) }
@@ -469,15 +495,28 @@ class PassEditorViewModel(
     }
 
     fun removeLogo() {
-        assetStore.delete(logoPath)
+        discardUnsavedLogo()
         logoPath = null
         state.update { it.copy(logoFile = null) }
+    }
+
+    /** Deletes a logo chosen in this form; the saved pass's logo stays until it is replaced. */
+    private fun discardUnsavedLogo() {
+        if (logoPath != persistedLogoPath) assetStore.delete(logoPath)
+    }
+
+    /** Leaving without saving: files created for this form would otherwise be orphaned. */
+    override fun onCleared() {
+        if (saveStarted) return
+        discardUnsavedLogo()
+        if (passId == null) assetStore.delete(originalFilePath)
     }
 
     /** Saves the pass and reports the id back via [onSaved]. */
     fun save(onSaved: (String) -> Unit) {
         val current = state.value
-        if (!current.canSave) return
+        if (!current.canSave || saveStarted) return
+        saveStarted = true
 
         viewModelScope.launch {
             val existing = passId?.let { repository.getPass(it) }
@@ -520,6 +559,7 @@ class PassEditorViewModel(
                         passId = draftId,
                         label = field.label.takeIf { it.isNotBlank() },
                         value = field.value,
+                        section = field.section,
                         position = index,
                     )
                 },
@@ -535,6 +575,7 @@ class PassEditorViewModel(
                     )
                 },
             )
+            if (persistedLogoPath != logoPath) assetStore.delete(persistedLogoPath)
             automaticBackupCoordinator.requestBackup()
             onSaved(id)
         }

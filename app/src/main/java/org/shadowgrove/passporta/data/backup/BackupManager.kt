@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.shadowgrove.passporta.data.importer.ImportJson
 import org.shadowgrove.passporta.data.importer.PassAssetStore
@@ -148,7 +149,10 @@ class BackupManager(
                 val file = File.createTempFile(TEMP_FILE_PREFIX, ".zip", context.cacheDir)
                 archiveFile = file
                 copyPlainArchive(source, password, file)?.let { failure -> return@withContext failure }
-                ZipFile(file).use { zip -> restore(zip) }
+                ZipFile(file).use { zip ->
+                    // Leaving the settings screen must not stop the restore halfway through.
+                    withContext(NonCancellable) { restore(zip) }
+                }
             } catch (_: BackupCrypto.InvalidBackupPasswordException) {
                 BackupResult.Failure(BackupFailure.INVALID_PASSWORD)
             } catch (_: BackupCrypto.InvalidBackupException) {
@@ -321,7 +325,7 @@ class BackupManager(
         val metadata = parsed.passportaData ?: return restoreForeignPkPass(parsed)
 
         val id = metadata.id
-        val existed = repository.getPass(id) != null
+        val existing = repository.getPass(id)
         fun asset(entry: String?): ByteArray? = entry?.let { parsed.assets[it.lowercase()] }
 
         val logoPath = asset(metadata.logoEntry)?.let { assetStore.restore("logos/$id.png", it) }
@@ -340,7 +344,17 @@ class BackupManager(
             fields = metadata.toFields(id),
             barcodes = metadata.toBarcodes(id),
         )
-        return existed
+        deleteReplacedAssets(existing, logoPath, heroPath, originalPath)
+        return existing != null
+    }
+
+    /** Removes files of the overwritten pass that the restored one no longer refers to. */
+    private fun deleteReplacedAssets(existing: PassEntity?, vararg current: String?) {
+        if (existing == null) return
+        assetStore.deleteReplaced(
+            previous = listOf(existing.logoPath, existing.heroImagePath, existing.originalFilePath),
+            current = current.toList(),
+        )
     }
 
     /** A PKPASS without PassPorta metadata (e.g. added to the archive by hand). */
@@ -370,12 +384,18 @@ class BackupManager(
                     ?: existing?.backgroundColor
                     ?: PassEntity.DEFAULT_BACKGROUND_COLOR,
                 logoPath = logoPath,
+                iconKey = existing?.iconKey,
                 heroImagePath = heroPath,
-                expirationDate = draft.expirationDate,
-                location = draft.location,
-                locationLatitude = draft.locationLatitude,
-                locationLongitude = draft.locationLongitude,
+                originalFilePath = existing?.originalFilePath,
+                originalFileName = existing?.originalFileName,
+                originalMimeType = existing?.originalMimeType,
+                expirationDate = draft.expirationDate ?: existing?.expirationDate,
+                startDate = existing?.startDate,
+                location = draft.location ?: existing?.location,
+                locationLatitude = draft.locationLatitude ?: existing?.locationLatitude,
+                locationLongitude = draft.locationLongitude ?: existing?.locationLongitude,
                 source = draft.source,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
             ),
             fields = draft.fields.mapIndexed { index, field ->
                 PassFieldEntity(
@@ -398,6 +418,7 @@ class BackupManager(
                 )
             },
         )
+        deleteReplacedAssets(existing, logoPath, heroPath, existing?.originalFilePath)
         return existing != null
     }
 
@@ -405,18 +426,19 @@ class BackupManager(
     private suspend fun restoreLegacy(zip: ZipFile, backup: BackupManifest): BackupResult {
         var updatedCount = 0
         backup.passes.forEach { backupPass ->
-            if (repository.getPass(backupPass.id) != null) updatedCount++
+            val existing = repository.getPass(backupPass.id)
+            if (existing != null) updatedCount++
+            val logoPath = restoreLegacyAsset(zip, backupPass.logoPath)
+            val heroPath = restoreLegacyAsset(zip, backupPass.heroImagePath)
+            val originalPath = restoreLegacyAsset(zip, backupPass.originalFilePath)
             repository.restore(
-                pass = backupPass.toPassEntity(
-                    restoreLegacyAsset(zip, backupPass.logoPath),
-                    restoreLegacyAsset(zip, backupPass.heroImagePath),
-                    restoreLegacyAsset(zip, backupPass.originalFilePath),
-                ),
+                pass = backupPass.toPassEntity(logoPath, heroPath, originalPath),
                 fields = backupPass.fields.map { it.toPassFieldEntity(backupPass.id) },
                 barcodes = backupPass.barcodes.sortedBy { it.position }.mapIndexed { index, barcode ->
                     barcode.toPassBarcodeEntity(backupPass.id, index)
                 },
             )
+            deleteReplacedAssets(existing, logoPath, heroPath, originalPath)
         }
         backup.settings?.let { settingsStore.restore(it) }
         return BackupResult.ImportSuccess(backup.passes.size - updatedCount, updatedCount)

@@ -49,7 +49,14 @@ class PassRepository(
      * @return the id of the saved pass.
      */
     suspend fun save(pass: PassEntity, now: Long = System.currentTimeMillis()): String {
-        val normalized = pass.copy(
+        val normalized = pass.normalized(now)
+        passDao.upsert(normalized)
+        return normalized.id
+    }
+
+    private fun PassEntity.normalized(now: Long): PassEntity {
+        val pass = this
+        return pass.copy(
             folderName = pass.folderName.trim().ifBlank { PassEntity.DEFAULT_FOLDER },
             title = pass.title.trim(),
             subtitle = pass.subtitle?.trim()?.takeIf { it.isNotEmpty() },
@@ -59,8 +66,6 @@ class PassRepository(
             backgroundColor = pass.backgroundColor or ALPHA_OPAQUE,
             updatedAt = now,
         )
-        passDao.upsert(normalized)
-        return normalized.id
     }
 
     /**
@@ -75,7 +80,7 @@ class PassRepository(
         barcodes: List<PassBarcodeEntity> = emptyList(),
         now: Long = System.currentTimeMillis(),
     ): String {
-        val id = save(pass, now)
+        val id = pass.id
         val normalized = fields
             .mapNotNull { field ->
                 val value = field.value.trim()
@@ -91,7 +96,6 @@ class PassRepository(
             }
             .mapIndexed { index, field -> field.copy(position = index) }
 
-        passDao.replaceFields(id, normalized)
         val normalizedBarcodes = barcodes.ifEmpty {
             listOf(
                 PassBarcodeEntity(
@@ -111,7 +115,7 @@ class PassRepository(
                     position = index,
                 )
             }
-        passDao.replaceBarcodes(id, normalizedBarcodes)
+        passDao.saveComplete(pass.normalized(now), normalized, normalizedBarcodes)
         return id
     }
 
@@ -183,8 +187,8 @@ class PassRepository(
         fields: List<PassFieldEntity>,
         barcodes: List<PassBarcodeEntity> = emptyList(),
     ) {
-        passDao.upsert(pass)
-        passDao.replaceFields(pass.id, fields.mapIndexed { index, field -> field.copy(passId = pass.id, position = index) })
+        val normalizedFields =
+            fields.mapIndexed { index, field -> field.copy(passId = pass.id, position = index) }
         val normalizedBarcodes = barcodes.ifEmpty {
             listOf(
                 PassBarcodeEntity(
@@ -204,7 +208,7 @@ class PassRepository(
                     position = index,
                 )
             }
-        passDao.replaceBarcodes(pass.id, normalizedBarcodes)
+        passDao.saveComplete(pass, normalizedFields, normalizedBarcodes)
     }
 
     private companion object {

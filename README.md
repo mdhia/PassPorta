@@ -31,8 +31,9 @@ All data stays on your device inside a local Room database. No account required.
 
 Prerequisites: JDK 17 and the Android SDK (or Android Studio).
 
-```powershell
+```shell
 git clone https://github.com/mdhia/PassPorta.git
 cd PassPorta
-./gradlew assembleDebug
+echo "sdk.dir=/path/to/Android/Sdk" > local.properties  # or set ANDROID_HOME
+./gradlew assembleDebug                                 # Windows: .\gradlew.bat assembleDebug
 ```

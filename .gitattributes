@@ -1,0 +1,11 @@
+# LF everywhere, so checkouts on Windows and Linux are identical.
+* text=auto eol=lf
+
+# cmd.exe needs CRLF.
+*.bat text eol=crlf
+
+*.jar binary
+*.png binary
+*.webp binary
+*.keystore binary
+*.jks binary

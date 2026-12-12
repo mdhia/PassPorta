@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +56,8 @@ class PassDocumentViewModel(
     private val state = MutableStateFlow(PassDocumentUiState())
     val uiState: StateFlow<PassDocumentUiState> = state.asStateFlow()
 
+    private var renderJob: Job? = null
+
     init {
         load()
     }
@@ -92,7 +95,9 @@ class PassDocumentViewModel(
     }
 
     private fun renderPage(index: Int) {
-        viewModelScope.launch {
+        // Only the latest request counts - a slower, older one must not replace its page.
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
             val file = state.value.file ?: return@launch
             state.update { it.copy(isLoading = true) }
 
@@ -100,17 +105,10 @@ class PassDocumentViewModel(
                 pageRenderer.renderPage(Uri.fromFile(file), index)
             }
 
-            state.update { current ->
-                // Release the previous page once the new one is set.
-                current.page?.takeIf { it != bitmap }?.recycle()
-                current.copy(page = bitmap, pageIndex = index, isLoading = false)
-            }
+            // The previous page is deliberately not recycled by hand: the UI may still draw it in
+            // the same frame, which crashes with a recycled bitmap.
+            state.update { it.copy(page = bitmap, pageIndex = index, isLoading = false) }
         }
-    }
-
-    override fun onCleared() {
-        // Release the last rendered page; ViewModel.onCleared() itself is empty.
-        state.value.page?.recycle()
     }
 
     companion object {

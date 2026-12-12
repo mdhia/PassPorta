@@ -77,6 +77,14 @@ private fun AppThemeColor.darkScheme(): ColorScheme {
     )
 }
 
+/** Resolves the setting to an actual appearance; `SYSTEM` follows the device. */
+@Composable
+fun AppThemeMode.isDark(): Boolean = when (this) {
+    AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    AppThemeMode.LIGHT -> false
+    AppThemeMode.DARK -> true
+}
+
 /**
  * PassPorta's Material 3 theme.
  *
@@ -90,11 +98,7 @@ fun PassPortaTheme(
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val darkTheme = when (themeMode) {
-        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
-        AppThemeMode.LIGHT -> false
-        AppThemeMode.DARK -> true
-    }
+    val darkTheme = themeMode.isDark()
 
     val context = LocalContext.current
     val colorScheme = when {

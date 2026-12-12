@@ -7,12 +7,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -105,7 +108,15 @@ class PassOverviewViewModel(
      */
     private val selectedFolder = MutableStateFlow<FolderFilter?>(null)
 
-    private val query = MutableStateFlow("")
+    private val _query = MutableStateFlow("")
+
+    /**
+     * Search input for the text field.
+     *
+     * Deliberately separate from [uiState]: that state is computed in the background, and a text
+     * field fed with a delayed value loses characters while typing quickly.
+     */
+    val query: StateFlow<String> = _query.asStateFlow()
 
     /** One-off messages (snackbar) - deliberately not part of the state. */
     private val importResultChannel = Channel<PassImportResult>(Channel.BUFFERED)
@@ -114,7 +125,7 @@ class PassOverviewViewModel(
     val uiState: StateFlow<OverviewUiState> = combine(
         repository.observePasses(),
         selectedFolder,
-        query,
+        _query,
         settingsStore.settings,
     ) { entities, filter, searchQuery, settings ->
         val now = System.currentTimeMillis()
@@ -165,7 +176,7 @@ class PassOverviewViewModel(
             // "currently valid", one for passes no longer valid, the other for passes not
             // yet valid.
             if (upcoming.isNotEmpty()) {
-                add(FolderPage(FolderFilter.Upcoming, upcoming.toUiPasses(now)))
+                add(FolderPage(FolderFilter.Upcoming, upcoming.toUiPasses(now, UPCOMING_ORDER)))
             }
             if (archived.isNotEmpty()) {
                 add(FolderPage(FolderFilter.Archive, archived.toUiPasses(now)))
@@ -195,7 +206,7 @@ class PassOverviewViewModel(
                 entities.filter { it.matches(searchQuery) }.toUiPasses(now)
             },
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = OverviewUiState(),
@@ -206,11 +217,11 @@ class PassOverviewViewModel(
     }
 
     fun updateQuery(value: String) {
-        query.value = value
+        _query.value = value
     }
 
     fun clearQuery() {
-        query.value = ""
+        _query.value = ""
     }
 
     /**
@@ -239,13 +250,21 @@ class PassOverviewViewModel(
         if (hasFavorites) FolderFilter.Favorites else FolderFilter.All
 
 
-    private fun List<PassEntity>.toUiPasses(now: Long): List<PassUi> =
-        map { it.toUi(assetStore, now = now) }
-            .sortedWith(compareBy({ it.folderName.lowercase() }, { it.title.lowercase() }))
+    private fun List<PassEntity>.toUiPasses(
+        now: Long,
+        order: Comparator<PassUi> = DEFAULT_ORDER,
+    ): List<PassUi> = map { it.toUi(assetStore, now = now) }.sortedWith(order)
 
     companion object {
 
         private const val STOP_TIMEOUT_MILLIS = 5_000L
+
+        private val DEFAULT_ORDER: Comparator<PassUi> =
+            compareBy({ it.folderName.lowercase() }, { it.title.lowercase() })
+
+        /** Upcoming passes: whatever starts next comes first. */
+        private val UPCOMING_ORDER: Comparator<PassUi> =
+            compareBy<PassUi> { it.startDate }.then(DEFAULT_ORDER)
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

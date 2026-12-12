@@ -173,6 +173,9 @@ class PassImporter(
                     barcodeEncoding = draft.barcodeEncoding ?: existing?.barcodeEncoding,
                     backgroundColor = background,
                     logoPath = logoPath,
+                    // No source provides these two; a repeated import must not reset them.
+                    iconKey = existing?.iconKey,
+                    startDate = existing?.startDate,
                     heroImagePath = heroPath,
                     originalFilePath = originalPath,
                     originalFileName = original?.fileName ?: existing?.originalFileName,
@@ -209,6 +212,12 @@ class PassImporter(
                     },
                 now = now,
             )
+            if (existing != null) {
+                assetStore.deleteReplaced(
+                    previous = listOf(existing.logoPath, existing.heroImagePath, existing.originalFilePath),
+                    current = listOf(logoPath, heroPath, originalPath),
+                )
+            }
             ids += id
         }
         return PersistResult(ids, updatedCount)

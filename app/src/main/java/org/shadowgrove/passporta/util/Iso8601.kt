@@ -21,6 +21,10 @@ object Iso8601 {
     private val PATTERNS = listOf(
         "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
         "yyyy-MM-dd'T'HH:mm:ssXXX",
+        // Without seconds - the notation of Apple's own examples ("2012-07-22T14:25-08:00").
+        "yyyy-MM-dd'T'HH:mmXXX",
+        // Offset without a colon ("+0200").
+        "yyyy-MM-dd'T'HH:mm:ssZ",
         "yyyy-MM-dd'T'HH:mm:ss",
         "yyyy-MM-dd'T'HH:mm",
         "yyyy-MM-dd HH:mm:ss",
@@ -45,7 +49,7 @@ object Iso8601 {
             isLenient = false
             // Without a timezone in the pattern, the device timezone would apply and the
             // expiry time would shift depending on the country of travel.
-            if (!pattern.contains("XXX")) timeZone = TimeZone.getTimeZone("UTC")
+            if (!pattern.endsWith("XXX") && !pattern.endsWith("Z")) timeZone = TimeZone.getTimeZone("UTC")
         }
 
         // Using ParsePosition instead of parse(String): the latter also accepts partial

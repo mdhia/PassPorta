@@ -158,6 +158,23 @@ interface PassDao {
     @Insert
     suspend fun insertBarcodes(barcodes: List<PassBarcodeEntity>)
 
+    /**
+     * Writes a pass together with all its fields and barcodes.
+     *
+     * One transaction for all three tables: an interruption can't leave a pass without its
+     * barcodes, and observers never see a half-written state.
+     */
+    @Transaction
+    suspend fun saveComplete(
+        pass: PassEntity,
+        fields: List<PassFieldEntity>,
+        barcodes: List<PassBarcodeEntity>,
+    ) {
+        upsert(pass)
+        replaceFields(pass.id, fields)
+        replaceBarcodes(pass.id, barcodes)
+    }
+
     /** Replaces all barcodes of a pass in one transaction. */
     @Transaction
     suspend fun replaceBarcodes(passId: String, barcodes: List<PassBarcodeEntity>) {
