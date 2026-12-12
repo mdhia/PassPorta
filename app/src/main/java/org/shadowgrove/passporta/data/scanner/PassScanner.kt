@@ -1,6 +1,8 @@
 package org.shadowgrove.passporta.data.scanner
 
 import android.graphics.Bitmap
+import android.graphics.Point
+import android.graphics.Rect
 import android.net.Uri
 import android.util.Log
 import com.google.mlkit.vision.barcode.BarcodeScanner
@@ -37,6 +39,8 @@ class PassScanner(
         BarcodeScanning.getClient(
             BarcodeScannerOptions.Builder()
                 .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+                // Also reports codes that were located but not decoded - see [analyseWithRegions].
+                .enableAllPotentialBarcodes()
                 .build(),
         )
     }
@@ -62,7 +66,7 @@ class PassScanner(
         }
 
         try {
-            val hits = findBarcodes(pages)
+            val hits = findBarcodes(uri, pages)
             val hit = hits.firstOrNull()
             val page = hit?.page ?: pages.first()
             val lines = recognizeOriented(page, preferred = hit?.rotationDegrees ?: UPRIGHT)
@@ -112,19 +116,28 @@ class PassScanner(
      * pass with multiple codes on one page); in that case the remaining, more expensive stages
      * are skipped entirely.
      *
-     * 1. All pages upright - the normal case for PDFs and screenshots.
-     * 2. The common misrotations of the first page. This mostly helps 1D codes; ML Kit
+     * 1. All pages upright - the normal case for PDFs and screenshots. Codes that ML Kit locates
+     *    there but cannot read are cut out and read again on their own; this is what finds the
+     *    small second code next to a large one.
+     * 2. The same again on a sharper rendering, if a code was located but stayed unreadable or
+     *    nothing was found at all. Mostly helps camera photos, which are analyzed at half their
+     *    resolution otherwise.
+     * 3. The common misrotations of the first page. This mostly helps 1D codes; ML Kit
      *    recognizes QR and Aztec codes regardless of orientation anyway.
-     * 3. Crops. This is the most important step for camera photos: there, the code often only
+     * 4. Crops. This is the most important step for camera photos: there, the code often only
      *    takes up a fraction of the image and gets lost in ML Kit's internal downscaling.
-     * 4. Grayscale with boosted contrast - against shadows and reflections.
-     * 5. ZXing as a second opinion; the two libraries fail on different images.
+     * 5. Grayscale with boosted contrast - against shadows and reflections.
+     * 6. ZXing as a second opinion; the two libraries fail on different images.
      */
-    private suspend fun findBarcodes(pages: List<Bitmap>): List<BarcodeHit> {
-        val fromPages = pages.flatMap { page -> analyse(page, page, UPRIGHT) }
-        if (fromPages.isNotEmpty()) return dedupeHits(fromPages)
-
+    private suspend fun findBarcodes(uri: Uri, pages: List<Bitmap>): List<BarcodeHit> {
+        val passes = pages.map { page -> analyseWithRegions(page) }
+        val fromPages = passes.flatMap { it.hits }
         val first = pages.first()
+
+        val fromDetail = pages.indices
+            .filter { index -> passes[index].hasUnreadRegions || (fromPages.isEmpty() && index == 0) }
+            .flatMap { index -> analyseDetail(uri, index, pages[index]) }
+        if (fromPages.isNotEmpty() || fromDetail.isNotEmpty()) return dedupeHits(fromPages + fromDetail)
 
         FALLBACK_ROTATIONS.forEach { rotation ->
             val hits = analyse(first, first, rotation)
@@ -160,12 +173,68 @@ class PassScanner(
         return hits.filter { seen.add(it.value to it.type) }
     }
 
+    /**
+     * An upright pass over the whole [page], followed by a closer look at every spot where ML Kit
+     * suspects a code it could not decode.
+     *
+     * ML Kit scales its input down internally. A code that only takes up a small part of the
+     * page then has too few pixels per module - the detector still sees *that* there is a code,
+     * but the decoder fails. Cut out, the same pixels fill the whole input.
+     */
+    private suspend fun analyseWithRegions(image: Bitmap, page: Bitmap = image): PagePass {
+        val detected = detect(image, UPRIGHT)
+        var hasUnreadRegions = false
+        val fromRegions = detected
+            .filter { it.value() == null }
+            .mapNotNull { it.boundingBox }
+            .flatMap { box ->
+                val crop = Bitmaps.cropWithMargin(image, box, REGION_MARGIN) ?: return@flatMap emptyList()
+                try {
+                    toHits(detect(crop, UPRIGHT), crop, page, UPRIGHT).ifEmpty {
+                        listOfNotNull(BarcodeParameterReader.decode(crop)?.takeIf { it.isTrustworthy() }?.toHit(page))
+                    }
+                } finally {
+                    crop.recycle()
+                }.also { if (it.isEmpty()) hasUnreadRegions = true }
+            }
+        return PagePass(toHits(detected, image, page, UPRIGHT) + fromRegions, hasUnreadRegions)
+    }
+
+    /** Result of [analyseWithRegions]: what was read, and whether something stayed unread. */
+    private class PagePass(val hits: List<BarcodeHit>, val hasUnreadRegions: Boolean)
+
+    /** [analyseWithRegions] on a sharper rendering of the page, if the source has more to give. */
+    private suspend fun analyseDetail(uri: Uri, index: Int, page: Bitmap): List<BarcodeHit> {
+        val detail = try {
+            pageRenderer.renderPage(uri, index, DETAIL_MAX_EDGE_PX)
+        } catch (error: OutOfMemoryError) {
+            // A 12 megapixel photo needs about 50 MB here. Without it, the scan simply continues
+            // with the regular stages.
+            Log.w(TAG, "Not enough memory for the detail pass", error)
+            null
+        } ?: return emptyList()
+
+        return try {
+            if (detail.width <= page.width * MIN_DETAIL_GAIN) emptyList() else analyseWithRegions(detail, page).hits
+        } finally {
+            detail.recycle()
+        }
+    }
+
     /** An ML Kit pass over [candidate]; every hit is attributed to [page]. */
-    private suspend fun analyse(candidate: Bitmap, page: Bitmap, rotationDegrees: Int): List<BarcodeHit> {
-        val found = barcodeScanner
-            .process(InputImage.fromBitmap(candidate, rotationDegrees))
-            .await()
-            .mapNotNull { barcode -> barcode.value()?.let { barcode.format to it } }
+    private suspend fun analyse(candidate: Bitmap, page: Bitmap, rotationDegrees: Int): List<BarcodeHit> =
+        toHits(detect(candidate, rotationDegrees), candidate, page, rotationDegrees)
+
+    private suspend fun detect(candidate: Bitmap, rotationDegrees: Int): List<Barcode> =
+        barcodeScanner.process(InputImage.fromBitmap(candidate, rotationDegrees)).await()
+
+    private fun toHits(
+        detected: List<Barcode>,
+        candidate: Bitmap,
+        page: Bitmap,
+        rotationDegrees: Int,
+    ): List<BarcodeHit> {
+        val found = detected.mapNotNull { barcode -> barcode.value()?.let { barcode.format to it } }
         if (found.isEmpty()) return emptyList()
 
         // The crop in which the codes were found is also the best template for ZXing's
@@ -185,15 +254,22 @@ class PassScanner(
 
     /** Last attempt with ZXing, on the full page and on its center. */
     private fun decodeWithZxing(page: Bitmap): BarcodeHit? {
-        BarcodeParameterReader.decode(page)?.let { return it.toHit(page) }
+        BarcodeParameterReader.decode(page)?.takeIf { it.isTrustworthy() }?.let { return it.toHit(page) }
 
         val crop = Bitmaps.centerCrop(page, ZXING_CROP_FRACTION) ?: return null
         return try {
-            BarcodeParameterReader.decode(crop)?.toHit(page)
+            BarcodeParameterReader.decode(crop)?.takeIf { it.isTrustworthy() }?.toHit(page)
         } finally {
             crop.recycle()
         }
     }
+
+    /**
+     * ZXing with `TRY_HARDER` "finds" the short retail codes in almost any striped pattern -
+     * including the remains of a blurred 2D code. An invented number is worse than none, because
+     * the scan then looks successful.
+     */
+    private fun DecodedBarcode.isTrustworthy(): Boolean = format !in UNRELIABLE_ZXING_FORMATS
 
     private fun DecodedBarcode.toHit(page: Bitmap) = BarcodeHit(
         page = page,
@@ -234,17 +310,27 @@ class PassScanner(
         val text = textRecognizer
             .process(InputImage.fromBitmap(page, rotationDegrees))
             .await()
-        return text.textBlocks
-            .asSequence()
-            .flatMap { block -> block.lines.asSequence() }
-            .mapNotNull { line ->
-                // The bounding boxes are already in the upright coordinate system, because ML
-                // Kit applies the rotation itself.
-                val box = line.boundingBox ?: return@mapNotNull null
-                ScannedLine(text = line.text, height = box.height(), top = box.top)
-            }
-            .sortedBy { it.top }
-            .toList()
+        // The corners are already in the upright coordinate system, because ML Kit applies the
+        // rotation itself.
+        return ScanLineBuilder.build(
+            text.textBlocks.flatMap { block ->
+                block.lines.mapNotNull { line ->
+                    RawLine(
+                        quad = quadOf(line.cornerPoints, line.boundingBox) ?: return@mapNotNull null,
+                        words = line.elements.mapNotNull { word ->
+                            quadOf(word.cornerPoints, word.boundingBox)?.let { RawWord(word.text, it) }
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    /** The exact corners if ML Kit provides them, otherwise the upright bounding box. */
+    private fun quadOf(corners: Array<Point>?, box: Rect?): RawQuad? = when {
+        corners?.size == 4 -> RawQuad(FloatArray(8) { if (it % 2 == 0) corners[it / 2].x.toFloat() else corners[it / 2].y.toFloat() })
+        box != null -> RawQuad.of(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat())
+        else -> null
     }
 
     private companion object {
@@ -270,6 +356,17 @@ class PassScanner(
             CropRegion(0.6f, 0.3f, 0.7f),
             CropRegion(0.6f, 0.7f, 0.7f),
         )
+
+        /** Longest edge of the sharper rendering for codes that stayed unreadable. */
+        const val DETAIL_MAX_EDGE_PX = 4096
+
+        /** The detail pass is only worth it if it is noticeably sharper than the page itself. */
+        const val MIN_DETAIL_GAIN = 1.3f
+
+        /** Margin around a located code as a fraction of its size - codes need a quiet zone. */
+        const val REGION_MARGIN = 0.2f
+
+        val UNRELIABLE_ZXING_FORMATS = setOf(ZxingFormat.EAN_8, ZxingFormat.UPC_E)
 
         const val ZXING_CROP_FRACTION = 0.6f
 

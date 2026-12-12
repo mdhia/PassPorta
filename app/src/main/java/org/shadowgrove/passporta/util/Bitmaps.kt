@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
 import androidx.core.graphics.createBitmap
 
 /**
@@ -93,6 +94,24 @@ object Bitmaps {
     }
 
     /**
+     * Crops [box] plus a margin of [margin] times its size (and a few pixels) on every side.
+     *
+     * @return the crop or `null` if it would cover the whole image anyway.
+     */
+    fun cropWithMargin(source: Bitmap, box: Rect, margin: Float): Bitmap? {
+        val marginX = (box.width() * margin).toInt() + MIN_MARGIN_PX
+        val marginY = (box.height() * margin).toInt() + MIN_MARGIN_PX
+        val left = (box.left - marginX).coerceIn(0, source.width - 1)
+        val top = (box.top - marginY).coerceIn(0, source.height - 1)
+        val right = (box.right + marginX).coerceIn(left + 1, source.width)
+        val bottom = (box.bottom + marginY).coerceIn(top + 1, source.height)
+
+        return runCatching { Bitmap.createBitmap(source, left, top, right - left, bottom - top) }
+            .getOrNull()
+            ?.takeIf { it !== source }
+    }
+
+    /**
      * Grayscale with boosted contrast.
      *
      * Camera photos suffer from shadows, reflections and tinted paper. ML Kit's binarizer
@@ -126,6 +145,8 @@ object Bitmaps {
 
     /** Below this edge length, a crop is too small to evaluate. */
     private const val MIN_CROP_PX = 160
+
+    private const val MIN_MARGIN_PX = 16
 
     private const val DEFAULT_CONTRAST = 1.8f
     private const val MID_TONE = 128f
